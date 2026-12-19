@@ -75,8 +75,8 @@ public class MarkManager {
 	
 	/**
 	 * Gets a ReferenceMark given an UNO object corresponding to it
-	 * @param aMark UNO object corresponding to ReferenceMark (or Bookmark)
-	 * @param aFieldType "ReferenceMark" or "Bookmark"
+	 * @param aMark UNO object corresponding to ReferenceMark (or Bookmark or Fieldmark)
+	 * @param aFieldType "ReferenceMark", "Bookmark" or "Field"
 	 * @return
 	 */
     ReferenceMark getMark(Object aMark, String aFieldType) {
@@ -93,14 +93,19 @@ public class MarkManager {
 			return retMark;
 		}
 		
+		// Fieldmarks keep the code in the field command, not in the name
+		String code = aFieldType.equals("Field") ? Fieldmark.getFieldCode(aMark) : name;
+		
 		// Create new mark
 		for(String prefix : Document.PREFIXES) {
-			if(name.contains(prefix)) {
+			if(code.contains(prefix)) {
 				try {
 					if(aFieldType.equals("ReferenceMark")) {
 						retMark = new ReferenceMark(mDoc, named, name);
 					} else if(aFieldType.equals("Bookmark")) {
 						retMark = new Bookmark(mDoc, named, name);
+					} else if(aFieldType.equals("Field")) {
+						retMark = new Fieldmark(mDoc, named, name);
 					} else {
 						return null;
 					}
