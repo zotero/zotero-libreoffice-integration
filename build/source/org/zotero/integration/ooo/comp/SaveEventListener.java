@@ -38,6 +38,7 @@ import com.sun.star.document.XEventBroadcaster;
 import com.sun.star.document.XEventListener;
 import com.sun.star.frame.XFrame;
 import com.sun.star.frame.XModel;
+import com.sun.star.frame.XStorable;
 import com.sun.star.uno.UnoRuntime;
 import com.sun.star.lang.WrappedTargetException;
 import com.sun.star.lang.XComponent;
@@ -56,6 +57,9 @@ class SaveEventListener implements XEventListener {
 			String docURL = component.getURL();
 			if(docURL.endsWith(".odt") || docURL.endsWith(".oxt") || docURL.endsWith(".sxw") || docURL.endsWith(".fodt")) return;
 			
+			// .docx files can keep the citations as Word fields
+			if(docURL.endsWith(".docx") && convertToFields(component)) return;
+			
 			// if not, complain
 			XFrame frame = Application.desktop.getCurrentFrame();
 			XWindowPeer xWindow = (XWindowPeer) UnoRuntime.queryInterface(XWindowPeer.class, frame.getContainerWindow());
@@ -64,6 +68,32 @@ class SaveEventListener implements XEventListener {
 					MessageBoxButtons.BUTTONS_OK, "Zotero Integration",
 					Document.SAVE_WARNING_STRING);
 			box.execute();
+		}
+	}
+
+	/**
+	 * Offers to convert the ReferenceMarks of a document saved as .docx to Word fields, and saves it again
+	 * @return false if nothing was offered, so the save warning is still needed
+	 */
+	private boolean convertToFields(XModel model) {
+		if(!Document.supportsFields()
+				|| !UnoRuntime.areSame(model, Application.desktop.getCurrentComponent())) return false;
+		try {
+			Document document = new Document(new Application(Application.ctx), 0);
+			if(!document.usesFieldType("ReferenceMark")) return false;
+			if(document.displayAlert(Document.CONVERT_TO_FIELDS_STRING, 2, 2) == 0) return true;
+			try {
+				document.convertReferenceMarksToFields();
+			} finally {
+				document.complete();
+			}
+			// Word fields need no warning when saved as .docx
+			detachFrom(document.component, document.runtimeUID);
+			((XStorable) UnoRuntime.queryInterface(XStorable.class, model)).store();
+			return true;
+		} catch(Exception e) {
+			e.printStackTrace();
+			return false;
 		}
 	}
 

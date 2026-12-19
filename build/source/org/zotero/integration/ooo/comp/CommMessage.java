@@ -80,7 +80,11 @@ class CommMessage implements CommFrame {
 		JsonArray args = message.get(1).getAsJsonArray();
 		
 		if(command.equals("Application_getActiveDocument")) {
-			Object[] out = {Comm.API_VERSION, Comm.application.getActiveDocumentID()};
+			int documentID = Comm.application.getActiveDocumentID();
+			// Documents with Word fields offer Fields instead of ReferenceMarks
+			String primaryFieldType = Document.supportsFields()
+				&& Comm.application.getDocument(documentID).usesFieldType("Field") ? "Field" : "ReferenceMark";
+			Object[] out = {Comm.API_VERSION, documentID, primaryFieldType};
 			return out;
 		} else {
 			int documentID = args.get(0).getAsInt();
@@ -147,6 +151,8 @@ class CommMessage implements CommFrame {
 					return field.getCode();
 				} else if(command.equals("Field_setCode")) {
 					field.setCode(args.get(2).getAsString());
+					// Word fields keep their text, which then needs no update
+					return field instanceof Fieldmark;
 				} else if(command.equals("Field_convert")) {
 					document.convert(field, args.get(2).getAsString(), args.get(3).getAsInt());
 				}

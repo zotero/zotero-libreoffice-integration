@@ -344,6 +344,8 @@ Application.prototype = {
 	getActiveDocument: async function() {
 		var retVal = Comm.sendCommand("Application_getActiveDocument", [API_VERSION]);
 		if(typeof retVal !== "object" || retVal[0] !== API_VERSION) Comm.incompatibleVersion();
+		// Documents with Word fields, e.g. converted when saved as .docx, use Fields instead of ReferenceMarks
+		if (retVal[2]) this.primaryFieldType = retVal[2];
 		return new Document(retVal[1]);
 	},
 	primaryFieldType: "ReferenceMark",
@@ -449,7 +451,8 @@ Field.prototype.getCode = function() {
 }
 Field.prototype.setCode = function(code) {
 	this._code = code;
-	Comm.sendCommand("Field_setCode", [this._documentID, this._index, code]);
+	// Word fields keep their text and formatting
+	if (Comm.sendCommand("Field_setCode", [this._documentID, this._index, code])) return;
 	// Setting field codes removes formatting, so we have to do reapply the text again
 	// (Doing this within the LO plugin is not viable)
 	let start = code.indexOf('{');

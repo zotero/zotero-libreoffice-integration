@@ -70,12 +70,14 @@ import com.sun.star.style.XStyleFamiliesSupplier;
 import com.sun.star.table.XCell;
 import com.sun.star.text.ControlCharacter;
 import com.sun.star.text.XBookmarksSupplier;
+import com.sun.star.text.XFormField;
 import com.sun.star.text.XParagraphCursor;
 import com.sun.star.text.XReferenceMarksSupplier;
 import com.sun.star.text.XText;
 import com.sun.star.text.XTextContent;
 import com.sun.star.text.XTextCursor;
 import com.sun.star.text.XTextDocument;
+import com.sun.star.text.XTextFieldsSupplier;
 import com.sun.star.text.XTextRange;
 import com.sun.star.text.XTextRangeCompare;
 import com.sun.star.text.XTextSection;
@@ -136,6 +138,8 @@ public class Document {
 	
 	static String ERROR_STRING = "An error occurred communicating with Zotero:";
 	static String SAVE_WARNING_STRING = "This document contains Zotero ReferenceMarks. Upon reopening the document, Zotero will be unable to edit existing citations or add new references to the bibliography.\n\nTo save Zotero citation information, please select the \"ODF Text Document\" format when saving, or switch to Bookmarks in the Zotero Document Preferences.";
+	static String CONVERT_TO_FIELDS_STRING = "This document contains Zotero ReferenceMarks. Upon reopening this .docx document, Zotero will be unable to edit existing citations or add new references to the bibliography.\n\nConvert the citations to Word fields, which Zotero can edit in both LibreOffice and Word, and save the document again?";
+	static final String FIELD_TYPE_PREF = "<pref name=\"fieldType\" value=\"%s\"/>";
 	TextTableManager textTableManager;
 	
 	public Document(Application anApp, int anID) throws Exception {
@@ -487,12 +491,15 @@ public class Document {
 		enumeratorAccess = (XEnumerationAccess) UnoRuntime.queryInterface(XEnumerationAccess.class, nextElement);
 		XEnumeration enumerator = enumeratorAccess.createEnumeration();
 		
+		// Fieldmarks have their own portion types and are in the "Bookmark" property
+		boolean isField = fieldType.equals("Field");
+		String markProperty = isField ? "Bookmark" : fieldType;
 		while(enumerator.hasMoreElements()) {
-			// look for a ReferenceMark or Bookmark
+			// look for a ReferenceMark, Bookmark or Fieldmark
 			XPropertySet textProperties = (XPropertySet) UnoRuntime.queryInterface(XPropertySet.class, enumerator.nextElement());
 			String textPropertyType = (String) textProperties.getPropertyValue("TextPortionType");
-			if(textPropertyType.equals(fieldType)) {
-				ReferenceMark mark = mMarkManager.getMark(textProperties.getPropertyValue(fieldType), fieldType);
+			if(textPropertyType.equals(isField ? "TextFieldStart" : fieldType)) {
+				ReferenceMark mark = mMarkManager.getMark(textProperties.getPropertyValue(markProperty), fieldType);
 				
 				if(mark != null) {
 					// check second enumerator for the same field
@@ -503,8 +510,8 @@ public class Document {
 					while(enumerator2.hasMoreElements()) {
 						textProperties = (XPropertySet) UnoRuntime.queryInterface(XPropertySet.class, enumerator2.nextElement());
 						textPropertyType = (String) textProperties.getPropertyValue("TextPortionType");
-						if(textPropertyType.equals(fieldType)) {
-							if(mark == mMarkManager.getMark(textProperties.getPropertyValue(fieldType), fieldType)) {
+						if(textPropertyType.equals(isField ? "TextFieldEnd" : fieldType)) {
+							if(mark == mMarkManager.getMark(textProperties.getPropertyValue(markProperty), fieldType)) {
 								return mark;
 							}
 						}
@@ -612,6 +619,19 @@ public class Document {
 					}
 				}
 			}
+		} else if(fieldType.equals("Field")) {
+			// Word fields need no warning when saving as .docx
+			Application.saveEventListener.detachFrom(component, runtimeUID);
+			
+			// Lists fieldmarks too since LibreOffice 7.1
+			XEnumeration fields = ((XTextFieldsSupplier) UnoRuntime.queryInterface(
+					XTextFieldsSupplier.class, component)).getTextFields().createEnumeration();
+			while(fields.hasMoreElements()) {
+				Object field = fields.nextElement();
+				if(UnoRuntime.queryInterface(XFormField.class, field) == null) continue;
+				ReferenceMark mark = mMarkManager.getMark(field, fieldType);
+				if(mark != null) marks.add(mark);
+			}
 		} else {
 			throw new Exception("Invalid field type "+fieldType);
 		}
@@ -636,7 +656,7 @@ public class Document {
 		if(isBookmark && fieldType.equals("Bookmark")) {
 			// convert from one bookmark type to another
 			insertMarkAtRange(fieldType, noteType, range, null, mark.rawCode);
-		} else if(!isBookmark && fieldType.equals("ReferenceMark")) {
+		} else if(!isBookmark && !(mark instanceof Fieldmark) && fieldType.equals("ReferenceMark")) {
 			// convert from one referenceMark type to another
 			insertMarkAtRange(fieldType, noteType, range, mark.rawCode, null);
 		} else {
@@ -644,6 +664,39 @@ public class Document {
 			ReferenceMark newMark = insertMarkAtRange(fieldType, noteType, range, null, null);
 			newMark.setCode(code);
 		}
+	}
+	
+	/**
+	 * Whether LibreOffice can wrap existing citations in Word fields (7.6+)
+	 */
+	static boolean supportsFields() {
+		if(!Application.ooName.equals("LibreOffice")) return false;
+		String[] version = Application.ooVersion.split("\\.");
+		int major = Integer.parseInt(version[0]);
+		return major > 7 || (major == 7 && version.length > 1 && Integer.parseInt(version[1]) >= 6);
+	}
+	
+	/**
+	 * Whether the document preferences store citations as fieldType
+	 */
+	boolean usesFieldType(String fieldType) throws Exception {
+		return properties.getProperty(PREFS_PROPERTIES[0]).contains(String.format(FIELD_TYPE_PREF, fieldType));
+	}
+	
+	/**
+	 * Wraps the text of each Zotero ReferenceMark, with its formatting, in a Word field with the
+	 * same code, so that the citations survive saving as .docx. Call complete() afterwards.
+	 * Only for documents whose preferences use ReferenceMarks.
+	 */
+	void convertReferenceMarksToFields() throws Exception {
+		for(ReferenceMark mark : getFields("ReferenceMark")) {
+			String code = mark.getCode();
+			Fieldmark.insert(this, mark.removeCode(), null, code);
+		}
+		// A new session ID makes Zotero start a new session, which offers Fields instead of ReferenceMarks
+		setDocumentData(properties.getProperty(PREFS_PROPERTIES[0])
+				.replace(String.format(FIELD_TYPE_PREF, "ReferenceMark"), String.format(FIELD_TYPE_PREF, "Field"))
+				.replaceFirst("<session id=\"[^\"]*\"", "<session id=\"" + getRandomString(8) + "\""));
 	}
 	
 	public void setBibliographyStyle(int firstLineIndent, int bodyIndent, int lineSpacing,
@@ -795,6 +848,8 @@ public class Document {
 			mark = (XNamed) UnoRuntime.queryInterface(XNamed.class,
 					docFactory.createInstance("com.sun.star.text.Bookmark"));
 			mark.setName(rawCode);
+		} else if(fieldType.equals("Field")) {
+			return mMarkManager.getMark(Fieldmark.insert(this, rangeToInsert, null, ""), fieldType);
 		} else {
 			throw new Exception("Invalid field type "+fieldType);
 		}
